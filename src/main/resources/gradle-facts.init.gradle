@@ -1,0 +1,66 @@
+// Injected by GradleFactCollector with -I: adds a task to every project that writes its facts as JSON.
+import groovy.json.JsonOutput
+
+gradle.allprojects { p ->
+    p.tasks.create('projectInfoFacts') {
+        doLast {
+            def artifacts = { String name ->
+                def configuration = p.configurations.findByName(name)
+                if (configuration == null) {
+                    return [] as Set
+                }
+                configuration.resolvedConfiguration.lenientConfiguration.artifacts.collect { a ->
+                    def id = a.moduleVersion.id
+                    def local = a.id.componentIdentifier instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier
+                    def type = local ? 'jar' : a.extension
+                    def classifier = a.classifier ? ":${a.classifier}" : ''
+                    "${id.group}:${id.name}:${type}${classifier}:${id.version}".toString()
+                } as Set
+            }
+            def compile = artifacts('compileClasspath')
+            def runtime = artifacts('runtimeClasspath')
+            def test = artifacts('testCompileClasspath') + artifacts('testRuntimeClasspath')
+
+            // Same scope suffixes as Maven uses, compile scope has none
+            def dependencies = compile.collect { runtime.contains(it) ? it : it + ':provided' }
+            def testDependencies = test.collect {
+                if (compile.contains(it)) {
+                    return runtime.contains(it) ? it : it + ':provided'
+                }
+                runtime.contains(it) ? it + ':runtime' : it + ':test'
+            }
+
+            // Properties of the user level gradle.properties are not project facts, leave them out
+            def userProperties = new Properties()
+            def userFile = new File(p.gradle.gradleUserHomeDir, 'gradle.properties')
+            if (userFile.isFile()) {
+                userFile.withInputStream { userProperties.load(it) }
+            }
+            def properties = new TreeMap()
+            p.extensions.extraProperties.properties.each { key, value ->
+                if (!userProperties.containsKey(key) && (value instanceof CharSequence || value instanceof Number || value instanceof Boolean)) {
+                    properties[key] = value.toString()
+                }
+            }
+            def projectFile = p.file('gradle.properties')
+            if (projectFile.isFile()) {
+                def projectProperties = new Properties()
+                projectFile.withInputStream { projectProperties.load(it) }
+                projectProperties.each { key, value -> properties[key] = value }
+            }
+            if (p.plugins.hasPlugin('java')) {
+                properties['java.targetVersion'] = p.targetCompatibility.toString()
+            }
+
+            def result = [
+                    path            : p.path,
+                    directory       : p.rootDir.toPath().relativize(p.projectDir.toPath()).toString(),
+                    dependencies    : dependencies,
+                    testDependencies: testDependencies,
+                    properties      : properties
+            ]
+            def fileName = p.path.replace(':', '_') + '.json'
+            new File(System.getProperty('projectInfo.outputDir'), fileName).setText(JsonOutput.toJson(result), 'UTF-8')
+        }
+    }
+}
